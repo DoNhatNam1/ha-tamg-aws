@@ -1,0 +1,269 @@
+# GIẢI THÍCH FILE: 6-routes.tf
+
+## MỤC ĐÍCH CHÍNH
+File này tạo route tables và associations để định tuyến traffic giữa subnets, Internet Gateway và NAT Gateway.
+
+## CHI TIẾT CÁC THÀNH PHẦN:
+
+### 1. PRIVATE ROUTE TABLE
+```hcl
+resource "aws_route_table" "private" {
+  vpc_id = aws_vpc.main.id
+
+  route {
+    cidr_block     = "0.0.0.0/0"
+    nat_gateway_id = aws_nat_gateway.nat.id
+  }
+
+  tags = {
+    Name = "${local.env}-private"
+  }
+}
+```
+
+#### Private Route Configuration:
+- **Default route (0.0.0.0/0)**: All internet traffic
+- **Target**: NAT Gateway cho outbound internet access
+- **Purpose**: Private resources có thể access internet nhưng không accept inbound
+- **Security**: Internet cannot initiate connections tới private resources
+
+### 2. PUBLIC ROUTE TABLE
+```hcl
+resource "aws_route_table" "public" {
+  vpc_id = aws_vpc.main.id
+
+  route {
+    cidr_block = "0.0.0.0/0"
+    gateway_id = aws_internet_gateway.igw.id
+  }
+
+  tags = {
+    Name = "${local.env}-public"
+  }
+}
+```
+
+#### Public Route Configuration:
+- **Default route (0.0.0.0/0)**: All internet traffic
+- **Target**: Internet Gateway cho direct internet access
+- **Purpose**: Public resources có thể accept inbound từ internet
+- **Bidirectional**: Both inbound và outbound traffic
+
+### 3. ROUTE TABLE ASSOCIATIONS
+
+#### Private Subnet Associations:
+```hcl
+resource "aws_route_table_association" "private_zone1" {
+  subnet_id      = aws_subnet.private_zone1.id
+  route_table_id = aws_route_table.private.id
+}
+
+resource "aws_route_table_association" "private_zone2" {
+  subnet_id      = aws_subnet.private_zone2.id
+  route_table_id = aws_route_table.private.id
+}
+```
+
+#### Public Subnet Associations:
+```hcl
+resource "aws_route_table_association" "public_zone1" {
+  subnet_id      = aws_subnet.public_zone1.id
+  route_table_id = aws_route_table.public.id
+}
+
+resource "aws_route_table_association" "public_zone2" {
+  subnet_id      = aws_subnet.public_zone2.id
+  route_table_id = aws_route_table.public.id
+}
+```
+
+### 4. ROUTING LOGIC EXPLAINED:
+
+#### Traffic Flow Patterns:
+```
+PRIVATE SUBNETS (EKS Worker Nodes):
+Private Instance → Route Table → NAT Gateway → Internet Gateway → Internet
+
+PUBLIC SUBNETS (NAT Gateway, ALB):
+Public Instance ↔ Route Table ↔ Internet Gateway ↔ Internet
+```
+
+#### Route Table Lookup:
+1. **Destination IP**: Check where traffic is going
+2. **Most specific match**: Longest prefix match wins
+3. **Local traffic**: VPC CIDR stays within VPC
+4. **Internet traffic**: 0.0.0.0/0 routes to gateway
+
+### 5. VPC LOCAL ROUTES (IMPLICIT):
+
+#### Automatic Routes:
+```
+Destination: 10.0.0.0/16 (VPC CIDR)
+Target: local
+Status: Active
+```
+
+#### Local Route Behavior:
+- **Inter-subnet communication**: Automatic trong VPC
+- **No gateway needed**: Direct routing
+- **High performance**: No additional hops
+- **Security Groups**: Still apply for filtering
+
+### 6. ROUTE PRIORITY AND PRECEDENCE:
+
+#### Route Selection Order:
+1. **Most specific prefix**: /32 beats /24 beats /16
+2. **Local routes**: Always preferred for VPC CIDR
+3. **Static routes**: Higher priority than dynamic
+4. **Longest match**: Most specific subnet mask wins
+
+#### Example Route Table:
+```
+Destination     Target          Priority
+10.0.0.0/16    local           Highest (implicit)
+0.0.0.0/0      igw-xxx         Default route
+```
+
+### 7. SINGLE ROUTE TABLE STRATEGY:
+
+#### Current Implementation:
+- **One private route table**: Shared by both private subnets
+- **Cost optimization**: Reduced complexity và management
+- **Shared NAT Gateway**: Both subnets use same NAT Gateway
+
+#### Production Alternative:
+```hcl
+# Separate route tables per AZ for HA
+resource "aws_route_table" "private_zone1" {
+  vpc_id = aws_vpc.main.id
+  route {
+    cidr_block     = "0.0.0.0/0"
+    nat_gateway_id = aws_nat_gateway.nat_zone1.id
+  }
+}
+
+resource "aws_route_table" "private_zone2" {
+  vpc_id = aws_vpc.main.id
+  route {
+    cidr_block     = "0.0.0.0/0"
+    nat_gateway_id = aws_nat_gateway.nat_zone2.id
+  }
+}
+```
+
+### 8. EKS NETWORKING IMPLICATIONS:
+
+#### Pod-to-Pod Communication:
+- **Same subnet**: Direct L2 communication
+- **Different subnets**: Routed via VPC local routes
+- **Cross-AZ**: Additional latency (~1-2ms)
+- **No internet**: VPC-internal traffic only
+
+#### Pod Internet Access:
+- **Outbound only**: Via NAT Gateway
+- **Container images**: ECR, Docker Hub pulls
+- **API calls**: External service integration
+- **Updates**: OS patches, package downloads
+
+#### Service LoadBalancer:
+- **Internal**: Uses private subnets
+- **External**: Uses public subnets
+- **AWS Load Balancer Controller**: Automatic subnet selection based on tags
+
+### 9. SECURITY CONSIDERATIONS:
+
+#### Network Segmentation:
+- **Private subnets**: No direct internet access
+- **Public subnets**: Internet-facing resources only
+- **Route isolation**: Separate routing domains
+- **Defense in depth**: Multiple security layers
+
+#### Security Group Dependencies:
+- **Routing**: Gets traffic to destination
+- **Security Groups**: Filter traffic at destination
+- **Network ACLs**: Additional subnet-level filtering
+- **Both needed**: Routing + filtering for complete security
+
+### 10. COST IMPLICATIONS:
+
+#### Route Table Costs:
+- **Route table creation**: Free
+- **Route entries**: Free
+- **Route table associations**: Free
+
+#### Data Transfer Costs:
+- **Same AZ**: Free (local routes)
+- **Cross-AZ**: $0.02/GB (both directions)
+- **Internet egress**: $0.09/GB (first 1GB free/month)
+- **NAT Gateway processing**: $0.045/GB
+
+### 11. MONITORING AND TROUBLESHOOTING:
+
+#### Route Table Verification:
+```bash
+# Check route tables
+aws ec2 describe-route-tables --filters "Name=vpc-id,Values=vpc-xxx"
+
+# Verify associations
+aws ec2 describe-route-tables --route-table-ids rtb-xxx
+```
+
+#### Connectivity Testing:
+```bash
+# From private subnet instance
+curl -I http://google.com  # Should work via NAT
+ping 8.8.8.8               # Should work via NAT
+
+# Check routing table
+ip route show
+route -n
+```
+
+#### Common Issues:
+- **No internet access**: Missing 0.0.0.0/0 route
+- **Wrong gateway**: Route pointing to wrong target
+- **Security groups**: Blocking traffic despite correct routing
+- **Network ACLs**: Subnet-level blocking
+
+### 12. TERRAFORM BEST PRACTICES:
+
+#### Resource Dependencies:
+```hcl
+# Terraform automatically determines dependencies
+aws_subnet.private_zone1 → aws_route_table_association.private_zone1
+aws_nat_gateway.nat → aws_route_table.private
+aws_internet_gateway.igw → aws_route_table.public
+```
+
+#### State Management:
+```bash
+# Import existing route table
+terraform import aws_route_table.private rtb-12345
+
+# Check associations
+terraform show aws_route_table_association.private_zone1
+```
+
+### 13. HIGH AVAILABILITY ROUTING:
+
+#### Current Setup Risk:
+- **Single NAT Gateway**: Failure affects both private subnets
+- **Single route table**: Shared routing destiny
+
+#### HA Alternative:
+```hcl
+# AZ-specific routing for high availability
+resource "aws_route_table" "private_zone1" {
+  route {
+    cidr_block     = "0.0.0.0/0"
+    nat_gateway_id = aws_nat_gateway.nat_zone1.id
+  }
+}
+
+resource "aws_route_table" "private_zone2" {
+  route {
+    cidr_block     = "0.0.0.0/0"
+    nat_gateway_id = aws_nat_gateway.nat_zone2.id
+  }
+}
+```

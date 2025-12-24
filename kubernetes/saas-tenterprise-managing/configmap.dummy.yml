@@ -1,0 +1,23 @@
+# ---
+# apiVersion: v1
+# kind: ConfigMap
+# metadata:
+#   name: saas-enterprise-config
+#   namespace: saas-enterprise-managing
+# data:
+#   NEXT_PUBLIC_SERVER_URL: https://example.com
+#   NEXT_PUBLIC_UPLOADTHING_URL: https://example.com
+#   NEXT_PUBLIC_KINDE_SITE_URL: https://example.com
+#   KINDE_SITE_URL: https://example.com
+#   KINDE_POST_LOGOUT_REDIRECT_URL: https://example.com
+#   KINDE_POST_LOGIN_REDIRECT_URL: https://example.com/auth-callback
+#   RESEND_SENDER_NAME: Example
+#   RESEND_EMAILS_ACTIVE: "false"
+#   VERCEL_PROJECT_PRODUCTION_URL: https://example.com
+#   RESEND_SENDER_EMAIL: example@resend.dev
+#   RESEND_API_KEY: dummy_api_key
+#   KINDE_CLIENT_ID: dummy_client_id
+#   KINDE_CLIENT_SECRET: dummy_client_secret
+#   KINDE_ISSUER_URL: https://example.kinde.com
+#   S3_BUCKET: dummy-bucket
+#   S3_REGION: ap-southeast-1

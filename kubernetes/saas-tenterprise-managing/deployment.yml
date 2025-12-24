@@ -1,0 +1,34 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: saas-enterprise-app
+  namespace: saas-enterprise-managing
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: saas-enterprise-app
+  template:
+    metadata:
+      labels:
+        app: saas-enterprise-app
+    spec:
+      containers:
+        - name: saas-enterprise-app
+          image: 533267273410.dkr.ecr.ap-southeast-1.amazonaws.com/school/payloadcms:latest
+          ports:
+            - name: http
+              containerPort: 3000
+          resources:
+            requests:
+              memory: "2Gi"
+              cpu: "500m"
+            limits:
+              memory: "8Gi"
+              cpu: "2000m"
+          envFrom:
+            - configMapRef:
+                name: saas-enterprise-config
+            - secretRef:
+                name: saas-enterprise-secret

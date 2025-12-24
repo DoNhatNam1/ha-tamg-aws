@@ -1,0 +1,339 @@
+# GIẢI THÍCH FILE: 8-nodes.tf
+
+## MỤC ĐÍCH CHÍNH
+File này tạo EKS worker node group với IAM roles và scaling configuration để chạy Kubernetes pods.
+
+## CHI TIẾT CÁC THÀNH PHẦN:
+
+### 1. EKS WORKER NODES IAM ROLE
+```hcl
+resource "aws_iam_role" "nodes" {
+  name = "${local.env}-${local.eks_name}-eks-nodes"
+
+  assume_role_policy = <<POLICY
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "sts:AssumeRole",
+      "Principal": {
+        "Service": "ec2.amazonaws.com"
+      }
+    }
+  ]
+}
+POLICY
+}
+```
+
+#### IAM Role Purpose:
+- **EC2 Service Role**: Worker nodes chạy trên EC2 instances
+- **Pod Identity**: Support for EKS Pod Identity authentication
+- **AWS API Access**: Nodes cần gọi AWS services
+- **Principal**: ec2.amazonaws.com service có thể assume role
+
+### 2. IAM POLICY ATTACHMENTS
+
+#### Worker Node Policy:
+```hcl
+resource "aws_iam_role_policy_attachment" "amazon_eks_worker_node_policy" {
+  policy_arn = "arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy"
+  role       = aws_iam_role.nodes.name
+}
+```
+- **Core permissions**: Join cluster, register với EKS
+- **Instance management**: EC2 instance lifecycle
+- **Pod Identity support**: AssumeRoleForPodIdentity permission
+
+#### CNI Policy:
+```hcl
+resource "aws_iam_role_policy_attachment" "amazon_eks_cni_policy" {
+  policy_arn = "arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy"
+  role       = aws_iam_role.nodes.name
+}
+```
+- **VPC CNI**: Manage pod networking
+- **ENI management**: Create/attach network interfaces
+- **IP allocation**: Assign VPC IPs to pods
+
+#### ECR Policy:
+```hcl
+resource "aws_iam_role_policy_attachment" "amazon_ec2_container_registry_read_only" {
+  policy_arn = "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly"
+  role       = aws_iam_role.nodes.name
+}
+```
+- **Container images**: Pull images từ ECR
+- **Authentication**: Automatic ECR authentication
+- **Multi-region**: Access ECR repositories across regions
+
+### 3. EKS NODE GROUP CONFIGURATION
+```hcl
+resource "aws_eks_node_group" "general" {
+  cluster_name    = aws_eks_cluster.eks.name
+  version         = local.eks_version
+  node_group_name = "general"
+  node_role_arn   = aws_iam_role.nodes.arn
+
+  subnet_ids = [
+    aws_subnet.private_zone1.id,
+    aws_subnet.private_zone2.id
+  ]
+
+  capacity_type  = "ON_DEMAND"
+  instance_types = ["t3.large"]
+
+  scaling_config {
+    desired_size = 1
+    max_size     = 10
+    min_size     = 0
+  }
+
+  update_config {
+    max_unavailable = 1
+  }
+
+  labels = {
+    role = "general"
+  }
+
+  lifecycle {
+    ignore_changes = [scaling_config[0].desired_size]
+  }
+}
+```
+
+### 4. NODE GROUP CONFIGURATION DETAILS:
+
+#### Basic Settings:
+- **cluster_name**: Reference tới EKS cluster
+- **version**: `1.29` matching cluster version  
+- **node_group_name**: `general` - multi-purpose nodes
+- **node_role_arn**: IAM role cho worker nodes
+
+#### Network Placement:
+- **subnet_ids**: Private subnets only
+- **Multi-AZ**: Distributed across 2 availability zones
+- **No public IPs**: Nodes không directly accessible from internet
+- **NAT Gateway**: Internet access via NAT Gateway
+
+### 5. INSTANCE CONFIGURATION:
+
+#### Capacity Type - ON_DEMAND:
+- **Guaranteed capacity**: Instances always available
+- **Higher cost**: ~3x more expensive than Spot
+- **Stability**: No interruptions
+- **SLA**: Better availability guarantees
+
+#### Instance Type - t3.large:
+- **vCPUs**: 2 vCPUs
+- **Memory**: 8 GiB RAM  
+- **Network**: Up to 5 Gbps
+- **Cost**: ~$67/month per instance
+- **Pod capacity**: ~17 pods per node (với VPC CNI)
+
+#### Alternative Configurations:
+```hcl
+# Cost-optimized (Spot instances)
+capacity_type = "SPOT"
+instance_types = ["t3.medium", "t3.large", "m5.large"]
+
+# Performance-optimized
+instance_types = ["c5.xlarge", "c5.2xlarge"]
+
+# Memory-optimized  
+instance_types = ["r5.large", "r5.xlarge"]
+```
+
+### 6. AUTO SCALING CONFIGURATION:
+
+#### Scaling Limits:
+- **desired_size = 1**: Start với 1 node
+- **min_size = 0**: Có thể scale down to zero
+- **max_size = 10**: Maximum 10 nodes cho cost control
+
+#### Scaling Behavior:
+- **Cluster Autoscaler**: Kubernetes addon sẽ manage scaling
+- **Pod-driven**: Scale up khi pods cần scheduling
+- **Cost optimization**: Scale down khi nodes unutilized
+- **Multi-AZ**: Scaling distributed across zones
+
+#### Production Scaling:
+```hcl
+scaling_config {
+  desired_size = 3    # Higher baseline
+  max_size     = 20   # More headroom
+  min_size     = 2    # Always maintain minimum
+}
+```
+
+### 7. UPDATE CONFIGURATION:
+
+#### Rolling Updates:
+- **max_unavailable = 1**: Only 1 node updating at time
+- **Zero downtime**: Pods migrate before node replacement
+- **Gradual rollout**: Minimizes risk của service disruption
+- **Health checks**: Ensure new nodes healthy trước proceeding
+
+#### Update Process:
+1. **New node**: Launch replacement node
+2. **Pod migration**: Drain existing node
+3. **Health check**: Verify new node ready
+4. **Node replacement**: Terminate old node
+5. **Repeat**: Continue until all nodes updated
+
+### 8. NODE LABELS AND TAINTS:
+
+#### Custom Labels:
+```hcl
+labels = {
+  role = "general"
+}
+```
+- **Workload targeting**: Schedule specific pods to specific nodes
+- **Resource management**: Identify node purposes
+- **Monitoring**: Group nodes by function
+
+#### Example Usage:
+```yaml
+# Pod requiring general nodes
+nodeSelector:
+  role: general
+```
+
+### 9. LIFECYCLE MANAGEMENT:
+
+#### Ignore Changes:
+```hcl
+lifecycle {
+  ignore_changes = [scaling_config[0].desired_size]
+}
+```
+- **External scaling**: Allow Cluster Autoscaler to change desired_size
+- **Terraform stability**: Avoid plan differences từ external changes
+- **Operational flexibility**: Manual scaling when needed
+
+### 10. COST ANALYSIS:
+
+#### Per Node Cost (t3.large ON_DEMAND):
+```
+Instance cost:    $0.0928/hour × 24 × 30 = $67/month
+EBS storage:      $0.10/GB/month (20GB = $2/month)  
+Data transfer:    Cross-AZ charges apply
+Total per node:   ~$69/month
+```
+
+#### Cluster Cost Scenarios:
+- **1 node (current)**: ~$69/month
+- **3 nodes (prod)**: ~$207/month  
+- **Auto-scaling**: Variable based on load
+
+### 11. SECURITY CONSIDERATIONS:
+
+#### Network Security:
+- **Private subnets**: No direct internet access
+- **Security Groups**: Automatic cluster security group
+- **IMDSv2**: Instance metadata service v2 enforced
+- **System patches**: Automatic OS security updates
+
+#### Pod Security:
+- **Pod Security Standards**: Can enforce security policies
+- **Network Policies**: Control pod-to-pod communication
+- **Service Accounts**: Kubernetes RBAC integration
+- **Secrets management**: Kubernetes secrets và AWS integration
+
+### 12. MONITORING VÀ LOGGING:
+
+#### Node Metrics:
+- **CloudWatch**: Instance-level metrics
+- **Container Insights**: Pod và container metrics  
+- **Node Exporter**: Prometheus metrics (nếu installed)
+- **Custom metrics**: Application-specific monitoring
+
+#### Log Collection:
+```yaml
+# Fluent Bit DaemonSet cho log shipping
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: fluent-bit
+spec:
+  selector:
+    matchLabels:
+      k8s-app: fluent-bit
+  template:
+    spec:
+      containers:
+      - name: fluent-bit
+        image: fluent/fluent-bit:latest
+```
+
+### 13. TROUBLESHOOTING:
+
+#### Common Issues:
+```bash
+# Check node status
+kubectl get nodes
+kubectl describe node NODE_NAME
+
+# Check node group status  
+aws eks describe-nodegroup --cluster-name CLUSTER --nodegroup-name general
+
+# SSH to nodes (if needed)
+# Requires bastion host or Session Manager
+```
+
+#### Node Health:
+```bash
+# Check system pods
+kubectl get pods -n kube-system
+
+# Check node resources
+kubectl top nodes
+kubectl describe node NODE_NAME | grep -A 10 "Allocated resources"
+```
+
+### 14. ADVANCED CONFIGURATIONS:
+
+#### Launch Template (Optional):
+```hcl
+launch_template {
+  name    = aws_launch_template.nodes.name
+  version = aws_launch_template.nodes.latest_version
+}
+
+resource "aws_launch_template" "nodes" {
+  name = "${local.env}-${local.eks_name}-nodes"
+  
+  vpc_security_group_ids = [aws_security_group.nodes.id]
+  
+  user_data = base64encode(<<-EOF
+    #!/bin/bash
+    /etc/eks/bootstrap.sh ${aws_eks_cluster.eks.name}
+  EOF
+  )
+}
+```
+
+#### Multiple Node Groups:
+```hcl
+# System node group (always on)
+resource "aws_eks_node_group" "system" {
+  node_group_name = "system"
+  instance_types  = ["t3.medium"]
+  
+  taint {
+    key    = "system"
+    value  = "true"
+    effect = "NO_SCHEDULE"
+  }
+}
+
+# Application node group (scalable)  
+resource "aws_eks_node_group" "applications" {
+  node_group_name = "applications"
+  instance_types  = ["t3.large", "t3.xlarge"]
+  capacity_type   = "SPOT"
+}
+```

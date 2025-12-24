@@ -1,0 +1,260 @@
+# GIẢI THÍCH FILE: 7-eks.tf
+
+## MỤC ĐÍCH CHÍNH
+File này tạo EKS cluster với IAM roles và access configuration cần thiết cho Kubernetes control plane.
+
+## CHI TIẾT CÁC THÀNH PHẦN:
+
+### 1. EKS CLUSTER IAM ROLE
+```hcl
+resource "aws_iam_role" "eks" {
+  name = "${local.env}-${local.eks_name}-eks-cluster"
+
+  assume_role_policy = <<POLICY
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "sts:AssumeRole",
+      "Principal": {
+        "Service": "eks.amazonaws.com"
+      }
+    }
+  ]
+}
+POLICY
+}
+```
+
+#### IAM Role Purpose:
+- **EKS Service Role**: Cho phép EKS service manage cluster
+- **AWS API Calls**: EKS có thể gọi AWS APIs on your behalf
+- **Resource Management**: Create/delete ENIs, security groups
+- **Principal**: eks.amazonaws.com service có thể assume role này
+
+### 2. IAM ROLE POLICY ATTACHMENT
+```hcl
+resource "aws_iam_role_policy_attachment" "eks" {
+  policy_arn = "arn:aws:iam::aws:policy/AmazonEKSClusterPolicy"
+  role       = aws_iam_role.eks.name
+}
+```
+
+#### AmazonEKSClusterPolicy Permissions:
+- **VPC Management**: Create/modify ENIs for cluster networking
+- **Security Groups**: Manage cluster security groups
+- **Route53**: DNS management for cluster endpoints
+- **CloudWatch**: Logging và monitoring integration
+- **IAM**: Limited permissions for service integration
+
+### 3. EKS CLUSTER RESOURCE
+```hcl
+resource "aws_eks_cluster" "eks" {
+  name     = "${local.env}-${local.eks_name}"
+  version  = local.eks_version
+  role_arn = aws_iam_role.eks.arn
+
+  vpc_config {
+    endpoint_private_access = false
+    endpoint_public_access  = true
+
+    subnet_ids = [
+      aws_subnet.private_zone1.id,
+      aws_subnet.private_zone2.id
+    ]
+  }
+
+  access_config {
+    authentication_mode                         = "API"
+    bootstrap_cluster_creator_admin_permissions = true
+  }
+
+  depends_on = [aws_iam_role_policy_attachment.eks]
+}
+```
+
+### 4. EKS CLUSTER CONFIGURATION:
+
+#### Basic Settings:
+- **name**: `staging-main-cluster` (từ locals)
+- **version**: `1.29` (latest stable Kubernetes)
+- **role_arn**: IAM role cho cluster operations
+- **region**: `ap-southeast-1` (Singapore)
+
+#### VPC Configuration:
+- **endpoint_private_access = false**: No private VPC endpoint
+- **endpoint_public_access = true**: Public internet access enabled
+- **subnet_ids**: Only private subnets (worker nodes placement)
+
+### 5. ENDPOINT ACCESS STRATEGY:
+
+#### Current Configuration (Public Only):
+```
+Developer/CI → Internet → EKS Public Endpoint → Control Plane
+Worker Nodes → Internet → EKS Public Endpoint → Control Plane
+```
+
+#### Benefits:
+- **Simple setup**: No additional VPC endpoints needed
+- **Cost effective**: No PrivateLink charges
+- **Easy access**: kubectl works from anywhere
+- **CI/CD friendly**: GitHub Actions có thể connect easily
+
+#### Security Considerations:
+- **API server**: Still secured by IAM và RBAC
+- **TLS encryption**: All communication encrypted
+- **Network ACLs**: Can restrict source IP ranges
+- **Security Groups**: Additional access control layer
+
+#### Production Alternative:
+```hcl
+vpc_config {
+  endpoint_private_access = true   # Enable private access
+  endpoint_public_access  = true   # Keep public for CI/CD
+  
+  # Restrict public access to specific IPs
+  public_access_cidrs = ["YOUR_OFFICE_IP/32", "YOUR_CI_IP/32"]
+}
+```
+
+### 6. ACCESS CONFIGURATION:
+
+#### Authentication Mode = "API":
+- **API-based auth**: Standard Kubernetes RBAC
+- **IAM integration**: AWS IAM users/roles mapping
+- **kubectl**: Standard Kubernetes client tools
+- **aws-iam-authenticator**: Handles AWS → K8s auth
+
+#### Bootstrap Creator Admin:
+- **bootstrap_cluster_creator_admin_permissions = true**
+- **Automatic admin**: Creator gets cluster-admin RBAC
+- **Initial access**: Can configure additional users/roles
+- **Security**: Only during cluster creation
+
+### 7. KUBERNETES VERSION STRATEGY:
+
+#### Version 1.29 Benefits:
+- **Latest stable**: Most recent EKS-supported version
+- **Security patches**: Latest CVE fixes
+- **New features**: Enhanced Pod Identity, Gateway API
+- **Performance**: Improved scheduling và networking
+
+#### Upgrade Path:
+- **In-place upgrades**: EKS supports rolling upgrades
+- **Compatibility**: Check addon và application compatibility
+- **Testing**: Upgrade staging trước production
+
+### 8. CLUSTER NETWORKING:
+
+#### VPC Integration:
+- **Subnets**: Private subnets cho worker node placement
+- **ENIs**: EKS tạo ENIs trong each subnet
+- **Security**: Cluster control plane isolated trong AWS account
+- **DNS**: Automatic DNS resolution cho cluster services
+
+#### Pod Networking (VPC CNI):
+- **IP per pod**: Each pod gets VPC IP address
+- **Direct routing**: No overlay networking
+- **Performance**: Native AWS networking performance
+- **Security Groups**: Can apply to individual pods
+
+### 9. CLUSTER SECURITY:
+
+#### Control Plane Security:
+- **AWS Managed**: Control plane fully managed by AWS
+- **Isolation**: Multi-tenant isolation
+- **Encryption**: Etcd encryption at rest
+- **Audit logging**: Can enable API server audit logs
+
+#### Network Security:
+- **Private subnets**: Worker nodes not directly accessible
+- **Security Groups**: Automatic cluster security group creation
+- **Network policies**: Kubernetes network policies supported
+- **Service mesh**: Istio, Linkerd integration possible
+
+### 10. MONITORING AND LOGGING:
+
+#### Control Plane Logs:
+```hcl
+# Optional: Enable control plane logging
+enabled_cluster_log_types = [
+  "api",
+  "audit", 
+  "authenticator",
+  "controllerManager",
+  "scheduler"
+]
+```
+
+#### CloudWatch Integration:
+- **Cluster metrics**: CPU, memory, network của control plane
+- **API server logs**: Request/response logging
+- **Audit logs**: RBAC audit trail
+- **Performance monitoring**: Latency và error rates
+
+### 11. COST CONSIDERATIONS:
+
+#### EKS Cluster Costs:
+- **Control plane**: $0.10/hour ($72/month)
+- **Worker nodes**: Separate EC2 costs
+- **Data transfer**: Standard AWS rates
+- **Add-ons**: Some managed add-ons có charges
+
+#### Cost Optimization:
+- **Right-sizing**: Choose appropriate worker node sizes
+- **Spot instances**: Use for non-critical workloads  
+- **Auto-scaling**: Scale down during low usage
+- **Reserved instances**: For predictable workloads
+
+### 12. CLUSTER ADD-ONS (OPTIONAL):
+
+#### Common Add-ons:
+```hcl
+resource "aws_eks_addon" "addons" {
+  for_each          = toset(["vpc-cni", "coredns", "kube-proxy"])
+  cluster_name      = aws_eks_cluster.eks.name
+  addon_name        = each.value
+  resolve_conflicts = "OVERWRITE"
+}
+```
+
+#### Available Add-ons:
+- **vpc-cni**: Pod networking (usually pre-installed)
+- **coredns**: DNS resolution for cluster
+- **kube-proxy**: Service proxying và load balancing
+- **aws-ebs-csi-driver**: EBS volume provisioner
+
+### 13. TROUBLESHOOTING:
+
+#### Common Issues:
+```bash
+# Check cluster status
+aws eks describe-cluster --name staging-main-cluster
+
+# Update kubeconfig
+aws eks update-kubeconfig --name staging-main-cluster
+
+# Verify connectivity
+kubectl get nodes
+kubectl get pods -n kube-system
+```
+
+#### Access Issues:
+- **IAM permissions**: Ensure proper EKS permissions
+- **kubeconfig**: Verify configuration is correct
+- **Network connectivity**: Check internet access
+- **AWS CLI**: Ensure proper AWS credentials
+
+### 14. TERRAFORM DEPENDENCIES:
+
+#### Resource Order:
+1. **VPC và subnets**: Must exist first
+2. **IAM role**: Created before cluster
+3. **Policy attachment**: Attached before cluster creation
+4. **Internet access**: Required for control plane communication
+
+#### Implicit Dependencies:
+- Terraform automatically orders based on resource references
+- `depends_on` explicitly specified cho critical dependencies
+- Worker nodes (in separate file) depend on this cluster

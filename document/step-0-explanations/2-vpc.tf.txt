@@ -1,0 +1,138 @@
+# GIẢI THÍCH FILE: 2-vpc.tf
+
+## MỤC ĐÍCH CHÍNH
+File này tạo Virtual Private Cloud (VPC) - nền tảng mạng cơ bản cho toàn bộ hạ tầng EKS.
+
+## CHI TIẾT CÁC THÀNH PHẦN:
+
+### 1. VPC RESOURCE
+```hcl
+resource "aws_vpc" "main" {
+  cidr_block = "10.0.0.0/16"
+
+  enable_dns_support   = true
+  enable_dns_hostnames = true
+
+  tags = {
+    Name = "${local.env}-main"
+  }
+}
+```
+
+#### Tham số chi tiết:
+- **cidr_block**: "10.0.0.0/16" 
+  - Cung cấp 65,536 địa chỉ IP (10.0.0.1 - 10.0.255.254)
+  - Đủ lớn cho hàng nghìn pods và services
+  - Private IP range không conflict với internet
+
+- **enable_dns_support**: true
+  - Kích hoạt Amazon DNS resolver
+  - Cho phép resolve domain names
+  - Essential cho EKS và AWS services
+
+- **enable_dns_hostnames**: true
+  - Cho phép EKS tạo DNS names cho instances
+  - Cần thiết cho service discovery
+  - Required cho EKS cluster hoạt động
+
+### 2. CIDR PLANNING STRATEGY (ACTUAL IMPLEMENTATION):
+
+#### Network Segmentation:
+```
+10.0.0.0/16 - VPC CIDR (toàn bộ - 65,536 IPs)
+├── 10.0.0.0/19   - Private Subnet AZ-A (8,190 IPs)
+├── 10.0.32.0/19  - Private Subnet AZ-B (8,190 IPs)
+├── 10.0.64.0/24  - Public Subnet AZ-A (254 IPs)
+└── 10.0.65.0/24  - Public Subnet AZ-B (254 IPs)
+```
+
+#### IP Address Allocation:
+- **Private subnets**: 16,380 IPs (8,190 × 2)
+- **Public subnets**: 508 IPs (254 × 2)  
+- **Total allocated**: 16,888 IPs
+- **Available for expansion**: 48,648 IPs còn lại
+
+#### Design Rationale:
+- **Large private space**: Hỗ trợ scaling lớn với hàng nghìn pods
+- **Small public space**: Chỉ cho Load Balancers và NAT Gateway
+- **Multi-AZ**: High availability across 2 zones (ap-southeast-1a, 1b)
+
+### 3. VPC FEATURES CHO EKS:
+
+#### DNS Configuration:
+- **DNS Resolution**: Required cho EKS nodes communication
+- **DNS Hostnames**: Needed cho Load Balancer integration
+- **Private DNS**: Cho internal service discovery
+
+### 4. TAGGING STRATEGY:
+```hcl
+tags = {
+  Name = "${local.env}-main"
+}
+```
+
+#### Tag Usage:
+- **Name**: "staging-main" (từ local.env)
+- **Simple approach**: Minimal tagging cho academic project
+- **EKS integration**: Kubernetes sẽ tự động thêm cluster tags
+
+### 5. INTEGRATION VỚI EKS:
+
+#### Cluster Requirements:
+- VPC phải có ít nhất 2 subnets trong khác AZ ✅
+- DNS resolution và hostnames phải enabled ✅
+- Adequate IP space cho pods (mỗi pod cần 1 IP) ✅
+
+#### Docker Image Considerations (6-10GB):
+- **Image storage**: Trên ECR registry (không consume VPC IPs)
+- **Runtime pods**: Chỉ running containers consume IPs
+- **Node capacity**: Private subnets có thể handle hàng nghìn pods
+
+### 6. SECURITY CONSIDERATIONS:
+
+#### Network Isolation:
+- **Private IP space**: RFC 1918 - not routable trên internet
+- **Subnet segregation**: Public vs private separation
+- **Default security**: Implicit deny cho inbound traffic
+
+### 7. COST OPTIMIZATION:
+
+#### Free Resources:
+- VPC creation: $0
+- DNS resolution: $0
+- IP addressing: $0
+
+#### Future Cost Considerations:
+- **NAT Gateway**: Sẽ tạo trong public subnets
+- **Load Balancer**: Sẽ deploy trong public subnets
+- **Data transfer**: Inter-AZ traffic có phí
+
+### 8. ACADEMIC PROJECT SUITABILITY:
+
+#### Perfect for Demo:
+- **Scalable design**: Enterprise-ready approach
+- **Cost-effective**: VPC itself không tốn phí
+- **Learning value**: Demonstrate proper network planning
+- **Future-proof**: Có thể mở rộng sau này
+
+#### Actual Usage (Your Project):
+- **2 worker nodes max**: Sử dụng ~20-50 IPs
+- **1 Docker image**: Multiple pods từ cùng image
+- **Auto-scaling demo**: Room cho growth
+
+### 9. TROUBLESHOOTING:
+
+#### Common Issues:
+- **DNS resolution**: Check enable_dns_support = true
+- **Service discovery**: Verify enable_dns_hostnames = true  
+- **IP exhaustion**: Monitor với `terraform show` command
+
+#### Validation Commands:
+```bash
+# Check VPC creation
+aws ec2 describe-vpcs --vpc-ids <vpc-id>
+
+# Verify DNS attributes
+aws ec2 describe-vpc-attribute --vpc-id <vpc-id> --attribute enableDnsSupport
+aws ec2 describe-vpc-attribute --vpc-id <vpc-id> --attribute enableDnsHostnames
+```

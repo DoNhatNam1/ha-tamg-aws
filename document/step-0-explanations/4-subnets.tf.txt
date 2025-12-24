@@ -1,0 +1,194 @@
+# GIẢI THÍCH FILE: 4-subnets.tf
+
+## MỤC ĐÍCH CHÍNH
+File này tạo 4 subnets (2 private + 2 public) trên 2 Availability Zones để đảm bảo high availability và network segmentation cho EKS cluster.
+
+## CHI TIẾT CÁC THÀNH PHẦN:
+
+### 1. PRIVATE SUBNETS
+
+#### Private Subnet Zone 1:
+```hcl
+resource "aws_subnet" "private_zone1" {
+  vpc_id            = aws_vpc.main.id
+  cidr_block        = "10.0.0.0/19"
+  availability_zone = local.zone1
+  
+  tags = {
+    "Name"                                                 = "${local.env}-private-${local.zone1}"
+    "kubernetes.io/role/internal-elb"                      = "1"
+    "kubernetes.io/cluster/${local.env}-${local.eks_name}" = "owned"
+  }
+}
+```
+
+#### Private Subnet Zone 2:
+```hcl
+resource "aws_subnet" "private_zone2" {
+  vpc_id            = aws_vpc.main.id
+  cidr_block        = "10.0.32.0/19"
+  availability_zone = local.zone2
+  
+  tags = {
+    "Name"                                                 = "${local.env}-private-${local.zone2}"
+    "kubernetes.io/role/internal-elb"                      = "1"
+    "kubernetes.io/cluster/${local.env}-${local.eks_name}" = "owned"
+  }
+}
+```
+
+### 2. PUBLIC SUBNETS
+
+#### Public Subnet Zone 1:
+```hcl
+resource "aws_subnet" "public_zone1" {
+  vpc_id                  = aws_vpc.main.id
+  cidr_block              = "10.0.64.0/19"
+  availability_zone       = local.zone1
+  map_public_ip_on_launch = true
+  
+  tags = {
+    "Name"                                                 = "${local.env}-public-${local.zone1}"
+    "kubernetes.io/role/elb"                               = "1"
+    "kubernetes.io/cluster/${local.env}-${local.eks_name}" = "owned"
+  }
+}
+```
+
+#### Public Subnet Zone 2:
+```hcl
+resource "aws_subnet" "public_zone2" {
+  vpc_id                  = aws_vpc.main.id
+  cidr_block              = "10.0.96.0/19"
+  availability_zone       = local.zone2
+  map_public_ip_on_launch = true
+  
+  tags = {
+    "Name"                                                 = "${local.env}-public-${local.zone2}"
+    "kubernetes.io/role/elb"                               = "1"
+    "kubernetes.io/cluster/${local.env}-${local.eks_name}" = "owned"
+  }
+}
+```
+
+### 3. CIDR BLOCK PLANNING:
+
+#### Network Segmentation:
+```
+VPC: 10.0.0.0/16 (65,536 IPs total)
+├── Private Zone 1: 10.0.0.0/19   (8,192 IPs) - EKS Worker Nodes
+├── Private Zone 2: 10.0.32.0/19  (8,192 IPs) - EKS Worker Nodes
+├── Public Zone 1:  10.0.64.0/19  (8,192 IPs) - NAT Gateway, ALB
+└── Public Zone 2:  10.0.96.0/19  (8,192 IPs) - Load Balancers
+```
+
+#### IP Address Allocation:
+- **Each subnet**: 8,192 IP addresses (/19 subnet mask)
+- **Private subnets**: Cho EKS worker nodes và pods
+- **Public subnets**: Cho NAT Gateway, Load Balancers
+- **Reserved**: ~50% capacity cho future growth
+
+### 4. KUBERNETES-SPECIFIC TAGS:
+
+#### Private Subnet Tags:
+- **"kubernetes.io/role/internal-elb" = "1"**
+  - Identifies subnets cho internal load balancers
+  - Used by AWS Load Balancer Controller
+  - Routes internal traffic (ClusterIP, NodePort)
+
+- **"kubernetes.io/cluster/CLUSTER_NAME" = "owned"**
+  - EKS cluster ownership indication
+  - Resource discovery và lifecycle management
+  - Prevents accidental subnet deletion
+
+#### Public Subnet Tags:
+- **"kubernetes.io/role/elb" = "1"**
+  - Identifies subnets cho external load balancers
+  - Internet-facing ALB/NLB placement
+  - Public traffic routing
+
+### 5. AVAILABILITY ZONE STRATEGY:
+
+#### Multi-AZ Benefits:
+- **High Availability**: Survive single AZ failure
+- **Load Distribution**: Spread workloads across zones
+- **Compliance**: Meet regulatory requirements
+- **Performance**: Reduce cross-AZ traffic
+
+#### Zone Selection:
+- **ap-southeast-1a & ap-southeast-1b**: Stable zones
+- **Low latency**: Between selected zones
+- **Service availability**: All AWS services supported
+
+### 6. PUBLIC IP CONFIGURATION:
+
+#### map_public_ip_on_launch = true:
+- **Automatic public IP**: For instances launched trong public subnets
+- **Internet Gateway access**: Direct internet connectivity
+- **NAT Gateway requirement**: Must be trong public subnet
+- **Cost consideration**: Public IPs có charges
+
+### 7. SUBNET SIZING CONSIDERATIONS:
+
+#### /19 Subnet Benefits:
+- **8,192 IPs per subnet**: Ample space cho scaling
+- **Pod IP allocation**: Each pod gets VPC IP
+- **Future growth**: Room cho expansion
+- **IP efficiency**: Not too large to waste addresses
+
+#### EKS IP Requirements:
+- **Worker nodes**: 1 IP per node
+- **Pods**: 1 IP per pod (VPC CNI)
+- **Services**: ClusterIP from service CIDR
+- **Load Balancers**: Multiple IPs for redundancy
+
+### 8. NETWORK FLOW PATTERNS:
+
+#### Traffic Flows:
+```
+Internet → Public Subnet → ALB → Private Subnet → EKS Pods
+EKS Pods → Private Subnet → NAT Gateway → Internet
+EKS Pods ↔ EKS Pods (same/different subnets)
+```
+
+#### Security Boundaries:
+- **Public**: Internet-accessible resources
+- **Private**: Internal-only resources
+- **Cross-subnet**: Controlled by Security Groups
+- **Cross-AZ**: Additional latency but high availability
+
+### 9. COST OPTIMIZATION:
+
+#### Free Resources:
+- Subnet creation: Free
+- Cross-AZ communication: $0.02/GB
+- VPC internal traffic: Free (same AZ)
+
+#### Cost Factors:
+- **NAT Gateway**: Required cho private subnet internet access
+- **Public IPs**: $3.6/month per static IP
+- **Data transfer**: Cross-AZ charges apply
+
+### 10. TROUBLESHOOTING COMMON ISSUES:
+
+#### Subnet Discovery Problems:
+```bash
+# Check EKS can find subnets
+kubectl get nodes -o wide
+
+# Verify tags are correct
+aws ec2 describe-subnets --subnet-ids subnet-xxx
+```
+
+#### IP Exhaustion:
+```bash
+# Check available IPs
+aws ec2 describe-subnets --query 'Subnets[*].{ID:SubnetId,Available:AvailableIpAddressCount}'
+```
+
+#### Load Balancer Issues:
+```bash
+# Verify subnet tags for ALB
+kubectl describe service your-service
+kubectl get events --sort-by='.lastTimestamp'
+```

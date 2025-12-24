@@ -1,0 +1,225 @@
+# GIẢI THÍCH FILE: 5-nat.tf
+
+## MỤC ĐÍCH CHÍNH
+File này tạo NAT Gateway và Elastic IP để cung cấp internet access cho resources trong private subnets.
+
+## CHI TIẾT CÁC THÀNH PHẦN:
+
+### 1. ELASTIC IP RESOURCE
+```hcl
+resource "aws_eip" "nat" {
+  domain = "vpc"
+
+  tags = {
+    Name = "${local.env}-nat"
+  }
+}
+```
+
+#### EIP Configuration:
+- **domain = "vpc"**: Elastic IP cho VPC (not EC2-Classic)
+- **Static IP**: Không thay đổi sau reboot
+- **Internet routable**: Public IP address từ AWS pool
+- **Cost**: $3.6/month khi attached, $3.6/month khi idle
+
+### 2. NAT GATEWAY RESOURCE
+```hcl
+resource "aws_nat_gateway" "nat" {
+  allocation_id = aws_eip.nat.id
+  subnet_id     = aws_subnet.public_zone1.id
+
+  tags = {
+    Name = "${local.env}-nat"
+  }
+
+  depends_on = [aws_internet_gateway.igw]
+}
+```
+
+#### NAT Gateway Configuration:
+- **allocation_id**: Reference tới Elastic IP
+- **subnet_id**: Deployed trong public subnet (zone1)
+- **depends_on**: Explicit dependency trên Internet Gateway
+- **Managed service**: AWS handles maintenance và availability
+
+### 3. NAT GATEWAY FUNCTIONALITY:
+
+#### Network Address Translation:
+- **Outbound traffic**: Private IP → Public IP translation
+- **Stateful**: Tracks connection state cho return traffic  
+- **No inbound**: Internet cannot initiate connections
+- **Port translation**: Maps private ports tới public ports
+
+#### Traffic Flow:
+```
+Private Subnet Instance → NAT Gateway → Internet Gateway → Internet
+Internet → Internet Gateway → NAT Gateway → Private Subnet Instance (return traffic only)
+```
+
+### 4. SINGLE NAT GATEWAY STRATEGY:
+
+#### Cost Optimization:
+- **One NAT Gateway**: $45/month base cost
+- **Data processing**: $0.045/GB
+- **Academic budget**: Single gateway sufficient cho demo
+
+#### Trade-offs:
+- **Cost savings**: 50% reduction vs dual NAT
+- **Single point of failure**: Zone 1 outage affects both private subnets
+- **Cross-AZ charges**: Zone 2 traffic → Zone 1 NAT ($0.02/GB)
+
+#### Production Considerations:
+```hcl
+# Production: NAT Gateway per AZ
+resource "aws_nat_gateway" "nat_zone1" {
+  allocation_id = aws_eip.nat_zone1.id
+  subnet_id     = aws_subnet.public_zone1.id
+}
+
+resource "aws_nat_gateway" "nat_zone2" {
+  allocation_id = aws_eip.nat_zone2.id
+  subnet_id     = aws_subnet.public_zone2.id
+}
+```
+
+### 5. EKS INTEGRATION:
+
+#### Worker Node Internet Access:
+- **Container images**: Pull từ ECR, Docker Hub
+- **OS updates**: Security patches, package updates
+- **AWS APIs**: EKS control plane communication
+- **External services**: Monitoring, logging endpoints
+
+#### Pod Internet Access:
+- **Application dependencies**: External APIs, databases
+- **Package downloads**: npm, pip, apt packages
+- **Webhook callbacks**: External service integrations
+- **Software updates**: Application và library updates
+
+### 6. SECURITY CONSIDERATIONS:
+
+#### Outbound-Only Access:
+- **No inbound connections**: Internet cannot reach private resources
+- **NAT Gateway filtering**: Only allows return traffic
+- **Security Groups**: Additional layer của access control
+- **Network ACLs**: Subnet-level filtering
+
+#### Best Practices:
+- **Egress rules**: Restrictive Security Group rules
+- **VPC Endpoints**: For AWS services (avoid internet routing)
+- **Monitoring**: VPC Flow Logs cho traffic analysis
+- **Cost alerts**: Monitor data processing charges
+
+### 7. HIGH AVAILABILITY CONSIDERATIONS:
+
+#### Current Setup (Single NAT):
+- **Availability**: 99.95% SLA từ AWS
+- **Failure impact**: Both private subnets lose internet
+- **Recovery time**: ~5-10 minutes for AWS tự động replacement
+- **Risk**: Single AZ failure affects entire cluster
+
+#### High Availability Setup:
+```hcl
+# HA Configuration: NAT per AZ
+resource "aws_route_table" "private_zone1" {
+  vpc_id = aws_vpc.main.id
+  route {
+    cidr_block     = "0.0.0.0/0"
+    nat_gateway_id = aws_nat_gateway.nat_zone1.id
+  }
+}
+
+resource "aws_route_table" "private_zone2" {
+  vpc_id = aws_vpc.main.id
+  route {
+    cidr_block     = "0.0.0.0/0"
+    nat_gateway_id = aws_nat_gateway.nat_zone2.id
+  }
+}
+```
+
+### 8. COST ANALYSIS:
+
+#### Single NAT Gateway Cost:
+```
+NAT Gateway:     $45.00/month
+Data Processing: $0.045/GB (estimated $10-20/month)
+Elastic IP:      $0.00 (while attached)
+Cross-AZ data:   $0.02/GB (zone2 → zone1)
+Total:          ~$55-65/month
+```
+
+#### Dual NAT Gateway Cost:
+```
+2x NAT Gateway:  $90.00/month  
+2x Data Processing: $0.045/GB
+No Cross-AZ:    $0.00/GB (same-zone routing)
+2x Elastic IP:  $0.00 (while attached)
+Total:          ~$100-110/month
+```
+
+### 9. ALTERNATIVES TO NAT GATEWAY:
+
+#### NAT Instance (Deprecated):
+- **Cost**: Lower (EC2 instance cost)
+- **Management**: Manual patching, scaling
+- **Performance**: Limited by instance type
+- **Recommendation**: Not recommended cho production
+
+#### VPC Endpoints:
+- **AWS Services**: Direct connection (no internet routing)
+- **Cost**: $7.2/month per endpoint + data processing
+- **Use case**: S3, ECR, CloudWatch, etc.
+- **Benefit**: No NAT Gateway data charges
+
+### 10. MONITORING VÀ TROUBLESHOOTING:
+
+#### CloudWatch Metrics:
+- **ActiveConnectionCount**: Number của concurrent connections
+- **ConnectionAttemptCount**: New connections per minute
+- **ConnectionEstablishedCount**: Successful connections
+- **BytesInFromDestination**: Inbound data volume
+- **BytesOutToDestination**: Outbound data volume
+
+#### Common Issues:
+```bash
+# Test internet connectivity từ private subnet
+curl -I http://google.com
+
+# Check routing
+ip route show
+route -n
+
+# Verify security groups
+aws ec2 describe-security-groups --group-ids sg-xxx
+```
+
+#### Troubleshooting Commands:
+```bash
+# Check NAT Gateway health
+aws ec2 describe-nat-gateways --nat-gateway-ids nat-xxx
+
+# Monitor connections
+netstat -an | grep ESTABLISHED
+
+# Check DNS resolution
+nslookup google.com
+dig google.com
+```
+
+### 11. TERRAFORM BEST PRACTICES:
+
+#### Resource Dependencies:
+- **Explicit depends_on**: Ensure IGW exists trước NAT Gateway
+- **Implicit dependencies**: EIP must be created first
+- **Resource ordering**: Terraform handles automatically
+
+#### State Management:
+```bash
+# Import existing NAT Gateway
+terraform import aws_nat_gateway.nat nat-12345abcde
+
+# Check current state
+terraform show
+terraform state list
+```

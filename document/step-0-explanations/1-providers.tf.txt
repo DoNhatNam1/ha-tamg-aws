@@ -1,0 +1,169 @@
+# GIẢI THÍCH FILE: 1-providers.tf
+
+## MỤC ĐÍCH CHÍNH
+File này cấu hình AWS provider và định nghĩa yêu cầu về phiên bản Terraform cần thiết cho dự án.
+
+## CHI TIẾT CÁC THÀNH PHẦN:
+
+### 1. AWS PROVIDER CONFIGURATION
+```hcl
+provider "aws" {
+  region = local.region
+}
+```
+
+#### Provider Settings:
+- **region**: Sử dụng từ local.region (ap-southeast-1)
+- **Dynamic configuration**: Reference từ locals thay vì hardcode
+- **Single region deployment**: Tối ưu cho academic project
+
+### 2. TERRAFORM VERSION REQUIREMENTS
+```hcl
+terraform {
+  required_version = ">= 1.0"
+
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 5.49"
+    }
+  }
+}
+```
+
+#### Version Constraints:
+- **required_version**: ">= 1.0" 
+  - Đảm bảo sử dụng stable features
+  - HCL2 syntax support
+  - Modern Terraform capabilities
+
+- **aws provider**: "~> 5.49"
+  - Version 5.49 trở lên trong 5.x series
+  - Latest AWS services support
+  - EKS 1.29 compatibility
+
+### 3. TẠI SAO CHỌN AWS PROVIDER 5.49+:
+
+#### EKS Support:
+- **Kubernetes 1.29**: Full support cho latest K8s
+- **Pod Identity**: New authentication method
+- **Access Management**: Enhanced cluster access controls
+
+#### Latest AWS Features:
+- **Improved error handling**: Better debugging experience
+- **New resource types**: Latest AWS services
+- **Performance improvements**: Faster resource operations
+
+#### Bug Fixes:
+- **EKS node group**: Stability improvements
+- **VPC management**: Enhanced networking features
+- **IAM integration**: Better role management
+
+### 4. PROVIDER AUTHENTICATION:
+
+#### AWS Credentials:
+```bash
+# Option 1: AWS CLI
+aws configure
+
+# Option 2: Environment Variables
+export AWS_ACCESS_KEY_ID="your-access-key"
+export AWS_SECRET_ACCESS_KEY="your-secret-key"
+
+# Option 3: IAM Roles (Recommended for EC2/ECS)
+# Automatic via instance profile
+```
+
+#### Best Practices:
+- **Never hardcode credentials** trong Terraform files
+- **Use IAM roles** khi possible
+- **Rotate credentials** regularly
+- **Least privilege principle** cho permissions
+
+### 5. TERRAFORM INITIALIZATION:
+
+#### Commands Sequence:
+```bash
+# Initialize Terraform
+terraform init
+
+# Validate configuration
+terraform validate
+
+# Plan deployment
+terraform plan
+
+# Apply changes
+terraform apply
+```
+
+#### What happens during init:
+- **Download AWS provider**: Version 5.49.x
+- **Create .terraform directory**: Local provider cache
+- **Generate lock file**: Pin exact versions
+- **Validate configuration**: Check syntax và references
+
+### 6. VERSION PINNING STRATEGY:
+
+#### Provider Versioning:
+- **~> 5.49**: Allow 5.50, 5.51... but not 6.0
+- **Automatic updates**: Minor versions within constraints
+- **Lock file**: .terraform.lock.hcl pins exact version
+
+#### Benefits:
+- **Security patches**: Automatic minor updates
+- **Stability**: No breaking changes from major versions
+- **Reproducible builds**: Lock file ensures consistency
+
+### 7. MULTI-ENVIRONMENT CONSIDERATIONS:
+
+#### Environment-specific Configuration:
+```hcl
+# terraform/environments/staging/terraform.tf
+terraform {
+  backend "s3" {
+    bucket = "staging-terraform-state"
+    key    = "eks/terraform.tfstate"
+    region = "ap-southeast-1"
+  }
+}
+
+# terraform/environments/production/terraform.tf  
+terraform {
+  backend "s3" {
+    bucket = "production-terraform-state"
+    key    = "eks/terraform.tfstate"
+    region = "ap-southeast-1"
+  }
+}
+```
+
+### 8. TROUBLESHOOTING COMMON ISSUES:
+
+#### Provider Download Errors:
+```bash
+# Clear cache
+rm -rf .terraform
+terraform init
+
+# Specify provider source explicitly
+terraform providers
+```
+
+#### Version Conflicts:
+```bash
+# Check current versions
+terraform version
+
+# Upgrade providers
+terraform init -upgrade
+```
+
+#### Authentication Issues:
+```bash
+# Verify AWS credentials
+aws sts get-caller-identity
+
+# Check IAM permissions
+aws iam get-user
+```

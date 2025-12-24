@@ -1,0 +1,147 @@
+# GIẢI THÍCH FILE: 0-locals.tf
+
+## MỤC ĐÍCH CHÍNH
+File này định nghĩa các biến local được sử dụng chung trong toàn bộ project Terraform để đảm bảo tính nhất quán.
+
+## CHI TIẾT CÁC THÀNH PHẦN:
+
+### 1. LOCALS BLOCK
+```hcl
+locals {
+  env         = "staging"
+  region      = "ap-southeast-1"
+  zone1       = "ap-southeast-1a"
+  zone2       = "ap-southeast-1b"
+  eks_name    = "main-cluster"
+  eks_version = "1.29"
+}
+```
+
+### 2. CHI TIẾT TỪNG BIẾN:
+
+#### Environment Configuration:
+- **env = "staging"**
+  - Định nghĩa môi trường hiện tại
+  - Được sử dụng trong resource naming và tagging
+  - Cho phép dễ dàng phân biệt dev/staging/production
+
+#### Region và Availability Zones:
+- **region = "ap-southeast-1"** (Singapore)
+  - AWS region cho toàn bộ resources
+  - Gần Việt Nam để giảm latency
+  - Có đầy đủ EKS services
+
+- **zone1 = "ap-southeast-1a"** 
+- **zone2 = "ap-southeast-1b"**
+  - 2 AZ khác nhau cho high availability
+  - EKS yêu cầu ít nhất 2 AZ
+  - Load balancing và fault tolerance
+
+#### EKS Configuration:
+- **eks_name = "main-cluster"**
+  - Tên cluster sẽ là: staging-main-cluster
+  - Consistent naming convention
+  - Easy identification
+
+- **eks_version = "1.29"**
+  - Kubernetes version mới nhất supported
+  - Regular updates theo AWS EKS roadmap
+  - Security và feature improvements
+
+### 3. TẠI SAO SỬ DỤNG LOCALS:
+
+#### DRY Principle (Don't Repeat Yourself):
+- Tránh hardcode values nhiều lần
+- Single source of truth cho configuration
+- Easy maintenance và updates
+
+#### Consistency:
+- Đảm bảo naming convention nhất quán
+- Tags và labels được standardized
+- Environment-specific configurations
+
+#### Flexibility:
+- Dễ dàng thay đổi environment (staging → production)
+- Quick region switching nếu cần
+- Version upgrades được centralized
+
+### 4. USAGE EXAMPLES:
+
+#### Resource Naming:
+```hcl
+resource "aws_vpc" "main" {
+  tags = {
+    Name = "${local.env}-main"  # Result: staging-main
+  }
+}
+```
+
+#### EKS Cluster Reference:
+```hcl
+resource "aws_eks_cluster" "eks" {
+  name     = "${local.env}-${local.eks_name}"  # staging-main-cluster
+  version  = local.eks_version                 # "1.29"
+}
+```
+
+#### Subnet Tagging:
+```hcl
+tags = {
+  "kubernetes.io/cluster/${local.env}-${local.eks_name}" = "owned"
+}
+```
+
+### 5. BEST PRACTICES:
+
+#### Naming Convention:
+- Sử dụng hyphen (-) thay vì underscore
+- Lowercase cho consistency
+- Descriptive nhưng concise
+
+#### Environment Management:
+- Separate locals file cho mỗi environment
+- Use terraform workspaces nếu cần
+- Version control cho configuration changes
+
+#### Resource Organization:
+- Group related variables together
+- Comment complex configurations
+- Validate inputs khi cần thiết
+
+### 6. PRODUCTION CONSIDERATIONS:
+
+#### Multi-Environment Support:
+```hcl
+locals {
+  env = var.environment  # Pass từ command line hoặc tfvars
+  
+  environments = {
+    dev = {
+      instance_type = "t3.medium"
+      min_nodes     = 1
+    }
+    staging = {
+      instance_type = "t3.large" 
+      min_nodes     = 2
+    }
+    production = {
+      instance_type = "t3.xlarge"
+      min_nodes     = 3
+    }
+  }
+}
+```
+
+#### Regional Flexibility:
+```hcl
+locals {
+  region_config = {
+    "ap-southeast-1" = {
+      zones = ["ap-southeast-1a", "ap-southeast-1b", "ap-southeast-1c"]
+    }
+    "us-east-1" = {
+      zones = ["us-east-1a", "us-east-1b", "us-east-1c"]
+    }
+  }
+}
+```

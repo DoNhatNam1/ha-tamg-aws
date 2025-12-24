@@ -1,0 +1,228 @@
+# GIẢI THÍCH FILE: 9-iam.tf
+
+## MỤC ĐÍCH CHÍNH
+Tạo các IAM roles và policies cần thiết cho EKS cluster và worker nodes hoạt động với AWS services.
+
+## CHI TIẾT CÁC THÀNH PHẦN:
+
+### 1. EKS CLUSTER IAM ROLE
+```hcl
+resource "aws_iam_role" "eks_cluster" {
+  name = "${local.env}-eks-cluster"
+
+  assume_role_policy = jsonencode({
+    Statement = [{
+      Action = "sts:AssumeRole"
+      Effect = "Allow"
+      Principal = {
+        Service = "eks.amazonaws.com"
+      }
+    }]
+    Version = "2012-10-17"
+  })
+}
+```
+
+#### EKS Cluster Role Purpose:
+- **Service Role**: Cho phép EKS service thao tác với AWS resources
+- **Trust Policy**: Chỉ EKS service có thể assume role này
+- **Required**: Bắt buộc cho EKS cluster creation
+
+### 2. EKS CLUSTER POLICY ATTACHMENTS
+```hcl
+resource "aws_iam_role_policy_attachment" "eks_cluster_policy" {
+  policy_arn = "arn:aws:iam::aws:policy/AmazonEKSClusterPolicy"
+  role       = aws_iam_role.eks_cluster.name
+}
+
+resource "aws_iam_role_policy_attachment" "eks_vpc_resource_controller" {
+  policy_arn = "arn:aws:iam::aws:policy/AmazonEKSVPCResourceController"
+  role       = aws_iam_role.eks_cluster.name
+}
+```
+
+#### Policy Explanations:
+- **AmazonEKSClusterPolicy**: 
+  - Core EKS cluster management permissions
+  - Create/manage ENIs, security groups
+  - CloudWatch logging permissions
+
+- **AmazonEKSVPCResourceController**:
+  - VPC resource management (ENIs, IPs)
+  - Required for pod networking với VPC CNI
+  - Security group rule management
+
+### 3. EKS NODE GROUP IAM ROLE
+```hcl
+resource "aws_iam_role" "eks_node_group" {
+  name = "${local.env}-eks-node-group"
+
+  assume_role_policy = jsonencode({
+    Statement = [{
+      Action = "sts:AssumeRole"
+      Effect = "Allow"
+      Principal = {
+        Service = "ec2.amazonaws.com"
+      }
+    }]
+    Version = "2012-10-17"
+  })
+}
+```
+
+#### Node Group Role Purpose:
+- **Instance Profile**: Attached to EC2 instances (worker nodes)
+- **EC2 Service**: Allows EC2 instances to assume this role
+- **Worker Permissions**: Required for nodes to join cluster
+
+### 4. EKS NODE GROUP POLICY ATTACHMENTS
+```hcl
+resource "aws_iam_role_policy_attachment" "eks_worker_node_policy" {
+  policy_arn = "arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy"
+  role       = aws_iam_role.eks_node_group.name
+}
+
+resource "aws_iam_role_policy_attachment" "eks_cni_policy" {
+  policy_arn = "arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy"
+  role       = aws_iam_role.eks_node_group.name
+}
+
+resource "aws_iam_role_policy_attachment" "eks_container_registry" {
+  policy_arn = "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly"
+  role       = aws_iam_role.eks_node_group.name
+}
+```
+
+#### Node Policies Explained:
+- **AmazonEKSWorkerNodePolicy**:
+  - Join nodes to EKS cluster
+  - Register with cluster endpoint
+  - EKS APIs permissions
+
+- **AmazonEKS_CNI_Policy**:
+  - VPC CNI plugin permissions
+  - Assign IP addresses to pods
+  - ENI management for pod networking
+
+- **AmazonEC2ContainerRegistryReadOnly**:
+  - Pull container images from ECR
+  - Required for private ECR repositories
+  - Docker image download permissions
+
+### 5. ADDITIONAL IAM ROLES (if present):
+
+#### AWS Load Balancer Controller Role:
+```hcl
+resource "aws_iam_role" "aws_load_balancer_controller" {
+  name = "${local.env}-aws-load-balancer-controller"
+
+  assume_role_policy = jsonencode({
+    Statement = [{
+      Action = "sts:AssumeRole"
+      Effect = "Allow"
+      Principal = {
+        Federated = aws_iam_openid_connect_provider.eks.arn
+      }
+      Condition = {
+        StringEquals = {
+          "${local.oidc_issuer}:sub" = "system:serviceaccount:kube-system:aws-load-balancer-controller"
+          "${local.oidc_issuer}:aud" = "sts.amazonaws.com"
+        }
+      }
+    }]
+    Version = "2012-10-17"
+  })
+}
+```
+
+#### Purpose:
+- **IRSA (IAM Roles for Service Accounts)**: Modern approach
+- **Service Account Binding**: Links Kubernetes SA to IAM role  
+- **Least Privilege**: Only specific ServiceAccount can use role
+
+#### Cluster Autoscaler Role:
+```hcl
+resource "aws_iam_role" "cluster_autoscaler" {
+  name = "${local.env}-cluster-autoscaler"
+  
+  # Similar IRSA trust policy structure
+  assume_role_policy = jsonencode({
+    # OIDC trust relationship
+  })
+}
+```
+
+### 6. OIDC IDENTITY PROVIDER:
+```hcl
+resource "aws_iam_openid_connect_provider" "eks" {
+  client_id_list  = ["sts.amazonaws.com"]
+  thumbprint_list = [data.tls_certificate.eks.certificates[0].sha1_fingerprint]
+  url            = aws_eks_cluster.main.identity[0].oidc[0].issuer
+}
+```
+
+#### OIDC Purpose:
+- **Modern Authentication**: Replaces kiam/kube2iam
+- **Pod Identity**: Pods can assume IAM roles
+- **Security**: Fine-grained permissions per ServiceAccount
+
+### 7. BEST PRACTICES IMPLEMENTED:
+
+#### Principle of Least Privilege:
+- **Separate roles**: Different permissions for different components
+- **AWS Managed Policies**: Use when possible, well-maintained
+- **IRSA over Instance Profiles**: More secure than instance-wide permissions
+
+#### Naming Convention:
+```hcl
+name = "${local.env}-${component}"
+```
+- **Environment prefix**: Prevents naming conflicts
+- **Component identification**: Easy to identify purpose
+- **Resource management**: Easier to track and delete
+
+### 8. SECURITY CONSIDERATIONS:
+
+#### Trust Policies:
+- **Service-specific**: Only intended AWS services can assume
+- **Condition blocks**: Additional security constraints
+- **OIDC conditions**: Specific ServiceAccounts only
+
+#### Permission Boundaries:
+```hcl
+# Optional: Limit maximum permissions
+permissions_boundary = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:policy/BoundaryPolicy"
+```
+
+### 9. TROUBLESHOOTING IAM ISSUES:
+
+#### Common Problems:
+- **Missing policies**: Nodes cannot join cluster
+- **Wrong trust policy**: Service cannot assume role
+- **OIDC misconfiguration**: Pods cannot get credentials
+- **Policy conditions**: Too restrictive conditions
+
+#### Debug Commands:
+```bash
+# Check node IAM role
+kubectl describe nodes
+
+# Check service account annotations
+kubectl describe sa aws-load-balancer-controller -n kube-system
+
+# Test IAM permissions
+aws sts get-caller-identity
+aws eks describe-cluster --name my-cluster
+```
+
+### 10. COST IMPLICATIONS:
+- **IAM Roles**: Free
+- **Policy evaluations**: No cost
+- **API calls**: Standard AWS API pricing
+- **CloudTrail logs**: Optional logging costs
+
+### 11. COMPLIANCE & AUDIT:
+- **CloudTrail**: All IAM actions logged
+- **Access Advisor**: Track unused permissions
+- **Policy Simulator**: Test permissions before deployment
+- **Access Analyzer**: Find unused roles and risky permissions

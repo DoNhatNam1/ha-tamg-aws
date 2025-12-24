@@ -1,0 +1,171 @@
+# GIẢI THÍCH FILE: 3-igw.tf
+
+## MỤC ĐÍCH CHÍNH
+File này tạo Internet Gateway (IGW) - cửa ngõ kết nối VPC với Internet, cho phép resources trong public subnets truy cập Internet.
+
+## CHI TIẾT CÁC THÀNH PHẦN:
+
+### 1. INTERNET GATEWAY RESOURCE
+```hcl
+resource "aws_internet_gateway" "igw" {
+  vpc_id = aws_vpc.main.id
+
+  tags = {
+    Name = "${local.env}-igw"
+  }
+}
+```
+
+#### Tham số chi tiết:
+- **vpc_id**: Attach IGW vào VPC đã tạo
+  - Reference tới aws_vpc.main.id
+  - Relationship 1:1 - mỗi VPC có 1 IGW
+  - IGW sẽ bị xóa khi VPC bị xóa
+
+### 2. INTERNET GATEWAY FUNCTIONALITY:
+
+#### Core Purpose:
+- **Bidirectional Internet Access**: 
+  - Outbound: Resources → Internet
+  - Inbound: Internet → Resources (nếu có public IP)
+  - Stateful connection tracking
+
+#### Network Address Translation:
+- **1:1 NAT**: Public IP ↔ Private IP mapping
+- **Automatic translation**: AWS handles NAT automatically
+- **No configuration needed**: Works transparently
+
+### 3. INTEGRATION VỚI PUBLIC SUBNETS:
+
+#### Route Table Requirements:
+```hcl
+resource "aws_route" "internet_access" {
+  route_table_id         = aws_route_table.public.id
+  destination_cidr_block = "0.0.0.0/0"
+  gateway_id             = aws_internet_gateway.main.id
+}
+```
+
+#### Traffic Flow:
+```
+Public Subnet Instance → IGW → Internet
+Internet → IGW → Public Subnet Instance (if public IP)
+```
+
+#### Security Model:
+- **Security Groups**: Control traffic at instance level
+- **Network ACLs**: Additional subnet-level filtering
+- **Public IP required**: For inbound Internet traffic
+
+### 4. USE CASES TRONG EKS:
+
+#### NAT Gateway Internet Access:
+- NAT Gateway trong public subnet cần IGW
+- Private subnet nodes access Internet thông qua NAT Gateway
+- Downloads: Container images, OS updates, packages
+
+#### Load Balancer Integration:
+- **Application Load Balancer**: Cần public subnets với IGW
+- **Network Load Balancer**: Internet-facing requires IGW
+- **Ingress traffic**: External users → ALB → EKS pods
+
+#### Bastion Host (Optional):
+- Public subnet instance cho admin access
+- SSH tunnel tới private resources
+- Jump server cho troubleshooting
+
+### 5. SECURITY CONSIDERATIONS:
+
+#### Public IP Assignment:
+- **Auto-assign**: Configurable per subnet
+- **Elastic IP**: Static public IP option
+- **Security Groups**: Essential cho inbound traffic control
+
+#### Best Practices:
+- **Minimal exposure**: Chỉ resources cần Internet access
+- **Security Groups**: Restrictive inbound rules
+- **Network monitoring**: VPC Flow Logs cho traffic analysis
+
+### 6. HIGH AVAILABILITY:
+
+#### AWS Managed Service:
+- **99.99% availability**: AWS SLA guarantee
+- **Multi-AZ resilience**: Automatic failover
+- **No single point of failure**: AWS infrastructure
+
+#### Redundancy:
+- **No backup needed**: AWS handles redundancy
+- **Automatic replacement**: In case of failures
+- **Regional service**: Not AZ-specific
+
+### 7. COST IMPLICATIONS:
+
+#### IGW Costs:
+- **Creation**: Free
+- **Hourly charge**: Free
+- **Data transfer**: Standard AWS rates apply
+
+#### Data Transfer Pricing:
+- **Outbound to Internet**: $0.09/GB (first 1GB free)
+- **Inbound from Internet**: Free
+- **Cross-AZ traffic**: $0.02/GB (via NAT Gateway)
+
+### 8. MONITORING & TROUBLESHOOTING:
+
+#### VPC Flow Logs:
+```
+srcaddr dstaddr srcport dstport protocol start end action
+10.0.1.100 8.8.8.8 43156 53 17 1234567890 1234567891 ACCEPT
+```
+
+#### Common Issues:
+- **No Internet access**: Check route table has 0.0.0.0/0 → IGW
+- **Inbound fails**: Verify Security Group allows traffic
+- **DNS resolution**: Ensure VPC has DNS support enabled
+
+#### Troubleshooting Commands:
+```bash
+# Check connectivity from EC2
+curl -I http://google.com
+nslookup google.com
+
+# Check routing
+ip route show
+cat /etc/resolv.conf
+```
+
+### 9. TERRAFORM CONSIDERATIONS:
+
+#### Dependencies:
+- **VPC**: Must exist before IGW creation
+- **Route Tables**: Created after IGW
+- **Subnets**: Reference IGW in routes
+
+#### State Management:
+- **Terraform destroy**: Removes IGW automatically
+- **Import existing**: terraform import aws_internet_gateway.main igw-12345
+- **Drift detection**: terraform plan shows changes
+
+### 10. INTEGRATION VỚI KHÁC COMPONENTS:
+
+#### VPC Components:
+- **Public Subnets**: Route 0.0.0.0/0 → IGW
+- **NAT Gateway**: Deployed in public subnet
+- **Route Tables**: Public RT references IGW
+
+#### EKS Components:
+- **Load Balancers**: Use public subnets
+- **Node Groups**: In private subnets (no direct IGW)
+- **Add-ons**: May need Internet access via NAT
+
+### 11. ALTERNATIVES & COMPARISONS:
+
+#### NAT Gateway vs IGW:
+- **NAT Gateway**: One-way (outbound only)
+- **IGW**: Bidirectional (with public IP)
+- **Use case**: NAT for private, IGW for public
+
+#### VPC Endpoints:
+- **Private connections**: To AWS services
+- **No Internet routing**: More secure
+- **Cost**: $0.01/hour + data processing
